@@ -180,6 +180,7 @@ export async function buildProxyFromClient(
       ;({ resources } = await client.listResources())
     } catch (err) {
       if (request < lastAppliedResourceRequest) return
+      lastAppliedResourceRequest = request
       logProbeFailure(logger, 'resources', err, proxiedStaticResources.size > 0)
       if (isMethodNotFound(err)) lastSync.resources = Date.now()
       return
@@ -241,6 +242,7 @@ export async function buildProxyFromClient(
       ;({ resourceTemplates } = await client.listResourceTemplates())
     } catch (err) {
       if (request < lastAppliedTemplateRequest) return
+      lastAppliedTemplateRequest = request
       logProbeFailure(logger, 'resource templates', err, proxiedResourceTemplates.size > 0)
       if (isMethodNotFound(err)) lastSync.resourceTemplates = Date.now()
       return

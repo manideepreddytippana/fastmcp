@@ -552,6 +552,49 @@ describe('Proxy — buildProxyFromClient', () => {
       expect((await consumer.listResources()).resources.map((r) => r.uri)).toEqual(['mem://summary', 'mem://newer'])
     })
 
+    it('fences an older resource or template response after a newer refresh fails', async () => {
+      const { backend, proxyClient, consumer } = await setupResourceProxy()
+      const transient = Object.assign(new Error('Catalog temporarily unavailable'), { code: -32000 })
+
+      // Static resources: request #1 resolves late with an empty catalog after request #2 fails.
+      let releaseResources!: (result: { resources: [] }) => void
+      const delayedResources = new Promise<{ resources: [] }>((resolve) => { releaseResources = resolve })
+      const listResources = vi.spyOn(proxyClient, 'listResources')
+        .mockReturnValueOnce(delayedResources)
+        .mockRejectedValueOnce(transient)
+
+      vi.advanceTimersByTime(5_001)
+      const pendingResources = consumer.listResources()
+      await vi.waitFor(() => expect(listResources).toHaveBeenCalledTimes(1))
+
+      expect((await consumer.listResources()).resources.map((r) => r.uri)).toEqual(['mem://summary'])
+      releaseResources({ resources: [] })
+      await pendingResources
+      expect((await consumer.listResources()).resources.map((r) => r.uri)).toEqual(['mem://summary'])
+      expect((await consumer.readResource({ uri: 'mem://summary' })).contents[0]).toMatchObject({ text: 'report' })
+      expect(listResources).toHaveBeenCalledTimes(3)
+
+      // Resource templates: same fence when request #2 fails while request #1 is in flight.
+      let releaseTemplates!: (result: { resourceTemplates: [] }) => void
+      const delayedTemplates = new Promise<{ resourceTemplates: [] }>((resolve) => { releaseTemplates = resolve })
+      const listTemplates = vi.spyOn(proxyClient, 'listResourceTemplates')
+        .mockReturnValueOnce(delayedTemplates)
+        .mockRejectedValueOnce(transient)
+
+      const pendingTemplates = consumer.listResourceTemplates()
+      await vi.waitFor(() => expect(listTemplates).toHaveBeenCalledTimes(1))
+
+      expect((await consumer.listResourceTemplates()).resourceTemplates.map((t) => t.uriTemplate)).toEqual(['mem://items/{id}'])
+      releaseTemplates({ resourceTemplates: [] })
+      await pendingTemplates
+      backend.resource({ uri: 'mem://notes/{id}', name: 'note' }, (params) => `note:${params?.id}`)
+      expect((await consumer.listResourceTemplates()).resourceTemplates.map((t) => t.uriTemplate)).toEqual([
+        'mem://items/{id}',
+        'mem://notes/{id}',
+      ])
+      expect(listTemplates).toHaveBeenCalledTimes(3)
+    })
+
     it('keeps non-colliding sibling resources and retries failed mount mirrors on the next refresh', async () => {
       const { logger } = collectingSink()
       const freshBackend = trackFastMCP(new FastMCP({ name: 'fresh-backend' }))
